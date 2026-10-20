@@ -5,7 +5,18 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import http from 'node:http'
-import { apply, parseOpenCodeGoAuth } from '../lib/index.js'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import {
+  apply,
+  parseOpenCodeGoAuth,
+  parseCredentialRefs,
+  parseOpenCodeProviders,
+  parseDotEnv,
+  resolveOpenCodeKey,
+  CHILD_KEY_ENV,
+} from '../lib/index.js'
 
 const OK_BODY = {
   usage: {
@@ -168,12 +179,19 @@ test('cacheTtl config controls the cache window', async () => {
   assert.equal(calls, 2)
 })
 
-test('error mapping: 404 / 401 / 403 / other status / child non-zero exit', async () => {
+test('error mapping: 404 / 401 / 403 / expired key / other status / child non-zero exit', async () => {
   const cases = [
     [{ ok: true, status: 404, body: null }, /not deployed/],
     [{ ok: true, status: 401, body: null }, /key rejected/],
     [{ ok: true, status: 403, body: null }, /key rejected/],
+    // Expired keys are the one 401 users can self-serve: the hint must name the
+    // remedy, not read like a plugin failure.
+    [{ ok: true, status: 401, body: { error: { code: 'api_key_expired', message: 'This API key has expired.' } } }, /密钥已过期/],
+    // Unknown auth failures keep the stable "key rejected" wording and add the
+    // upstream message so the cause is visible.
+    [{ ok: true, status: 401, body: { type: 'error', error: { type: 'AuthError', message: 'Unauthorized' } } }, /key rejected.*Unauthorized/],
     [{ ok: true, status: 500, body: null }, /HTTP 500/],
+    [{ ok: true, status: 503, body: { error: { message: 'upstream down' } } }, /HTTP 503.*upstream down/],
   ]
   for (const [payload, re] of cases) {
     const { ctx, routes } = makeCtx(async () => ({ exitCode: 0, stdout: { text: JSON.stringify(payload) }, stderr: { text: '' } }))
@@ -321,4 +339,105 @@ test('error payloads expire after config.errorCacheTtl instead of cacheTtl', asy
   const r2 = await request(handler, 'GET', '/ocg-quota/usage')
   assert.equal(calls, 2)
   assert.equal(r2.body.ok, true)
+})
+
+test('parseCredentialRefs: reads the refs block, stops at records, unquotes', () => {
+  const doc = [
+    'version: 1',
+    'refs:',
+    '  DEEPSEEK_API_KEY: sk-abc',
+    '  OPENCODE_GO_API_KEY: "oc_sk_quoted"',
+    "  SINGLE_QUOTED: 'oc_sk_single'",
+    '  WITH_COMMENT: oc_sk_commented # trailing note',
+    'records:',
+    '  someone/browser-session:',
+    '    kind: grant',
+    '    payload:',
+    '      secret: z1AAfz',
+  ].join('\n')
+  assert.deepEqual(parseCredentialRefs(doc), {
+    DEEPSEEK_API_KEY: 'sk-abc',
+    OPENCODE_GO_API_KEY: 'oc_sk_quoted',
+    SINGLE_QUOTED: 'oc_sk_single',
+    WITH_COMMENT: 'oc_sk_commented',
+  })
+})
+
+test('parseOpenCodeProviders: binds apiKeyEnv per provider, ignores other providers', () => {
+  const patch = [
+    '- id: llm-pi-ai',
+    '  config:',
+    '    providers:',
+    '      opencode-go:',
+    '        apiKeyEnv: MY_OC_KEY',
+    '      openrouter:',
+    '        apiKeyEnv: OPENROUTER_API_KEY',
+    '        models:',
+    '          - id: something',
+    '- id: agent-default-model',
+    '  config:',
+    '    provider: opencode-go',
+  ].join('\n')
+  assert.deepEqual(parseOpenCodeProviders(patch), [{ name: 'opencode-go', apiKeyEnv: 'MY_OC_KEY', apiKey: '' }])
+})
+
+test('parseDotEnv: export prefix, quotes, trailing comments', () => {
+  const doc = ['# comment', 'export A=1', 'B="two"', "C='three'", 'D=x # note', 'not a pair'].join('\n')
+  assert.deepEqual(parseDotEnv(doc), { A: '1', B: 'two', C: 'three', D: 'x' })
+})
+
+test('resolveOpenCodeKey: env wins, the profile binding beats the convention, then .env, then the CLI store', () => {
+  const home = path.join(os.tmpdir(), 'ocg-resolve-home')
+  const dshHome = path.join(home, '.dsh')
+  const patchFile = path.join(dshHome, 'profiles', 'desktop', 'cordis.patch.yml')
+  const files = new Map([
+    [path.join(dshHome, '.credentials.yaml'), 'refs:\n  MY_OC_KEY: oc_sk_bound\n  OPENCODE_GO_API_KEY: oc_sk_conv\n'],
+    [patchFile, 'providers:\n  opencode-go:\n    apiKeyEnv: MY_OC_KEY\n'],
+  ])
+  const readFile = (f) => {
+    if (!files.has(f)) throw new Error('ENOENT ' + f)
+    return files.get(f)
+  }
+  const base = { dshHome, home, readFile, listProfiles: () => ['desktop'] }
+
+  assert.equal(resolveOpenCodeKey({ ...base, env: { OPENCODE_GO_API_KEY: 'oc_sk_env' } }).key, 'oc_sk_env')
+
+  const bound = resolveOpenCodeKey({ ...base, env: {} })
+  assert.equal(bound.key, 'oc_sk_bound')
+  assert.match(bound.source, /^dsh-credentials:/)
+
+  // A binding that names a ref the document lacks falls back to the convention.
+  files.set(patchFile, 'providers:\n  opencode-go:\n    apiKeyEnv: NAME_NOT_STORED\n')
+  assert.equal(resolveOpenCodeKey({ ...base, env: {} }).key, 'oc_sk_conv')
+
+  // $DSH_HOME/.env is DSH's read-only fallback layer.
+  files.delete(path.join(dshHome, '.credentials.yaml'))
+  files.set(path.join(dshHome, '.env'), 'OPENCODE_GO_API_KEY=oc_sk_dotenv\n')
+  assert.equal(resolveOpenCodeKey({ ...base, env: {} }).key, 'oc_sk_dotenv')
+
+  // Finally the opencode CLI store, BOM tolerated.
+  files.delete(path.join(dshHome, '.env'))
+  files.set(path.join(home, '.local', 'share', 'opencode', 'auth.json'), '\uFEFF{"opencode-go":{"type":"api","key":"oc_sk_cli"}}')
+  const cli = resolveOpenCodeKey({ ...base, env: {} })
+  assert.equal(cli.key, 'oc_sk_cli')
+  assert.equal(cli.source, 'opencode-cli')
+
+  assert.equal(resolveOpenCodeKey({ ...base, env: {}, readFile: () => { throw new Error('ENOENT') } }).key, '')
+})
+
+test('a key bound in DSH credentials reaches the child through its env', async () => {
+  const dshHome = fs.mkdtempSync(path.join(os.tmpdir(), 'ocg-dshhome-'))
+  fs.mkdirSync(path.join(dshHome, 'profiles', 'desktop'), { recursive: true })
+  fs.writeFileSync(path.join(dshHome, '.credentials.yaml'), 'refs:\n  OPENCODE_GO_API_KEY: oc_sk_fromfile\n')
+  let seenEnv = null
+  const runImpl = async (spec) => {
+    seenEnv = spec.env
+    return { exitCode: 0, stdout: { text: childOut(OK_BODY) }, stderr: { text: '' } }
+  }
+  const { ctx, routes } = makeCtx(runImpl)
+  apply(ctx, { dshHome })
+  const r = await request(routes[0].handler, 'GET', '/ocg-quota/usage')
+  assert.equal(r.body.ok, true)
+  assert.equal(seenEnv === undefined ? undefined : seenEnv[CHILD_KEY_ENV], 'oc_sk_fromfile')
+  fs.rmSync(dshHome, { recursive: true, force: true })
 })

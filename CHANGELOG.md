@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.3.4] - 2026-10-20
+
+### 新增
+
+- **零配置 key 解析：自动使用 DSH 自己配置的那把 OpenCode key。** 解析顺序为 `OPENCODE_GO_API_KEY` → provider 绑定的 `apiKeyEnv` 在 `$DSH_HOME/.credentials.yaml` 的 `refs:` 里取名 → `$DSH_HOME/.env` → provider 块内联 `apiKey` → opencode CLI 的 `~/.local/share/opencode/auth.json`。只要 DSH 里已经把 OpenCode 配成模型提供商，装上即用，无需手工复制 key。
+- 新增 `dshHome` 配置项：自定义 harness home（多 profile / 便携安装 / 测试）时也能定位凭据。
+
+### 改进
+
+- **错误不再吞掉上游原因**：401/403 识别 `api_key_expired`，直接给出可执行处置（Console 地址、要替换的位置）；未知认证失败与 5xx 附带上游 `message`。
+- 收到 401/403 立即让 key 缓存失效：在 DSH 里换了 key，下一次轮询即生效，无需重启。
+- 解析出的 key 经 shell spec 的 `env`（`OCG_QUOTA_KEY`）传给子进程，不写进脚本文本、不落临时文件；宿主不接受 `env` 时自动退回子进程自带解析。
+
+### 修复
+
+- 密钥过期时圆环只显示笼统的 `key rejected`，容易被误认为插件故障。
+
+### 测试
+
+- 新增 5 个用例：凭据文档解析、provider 绑定解析、`.env` 解析、解析优先级（env → 绑定 → 兜底层 → CLI）、以及凭据里的 key 经 `env` 到达子进程。全量 **32/32 通过**。
+
 ## [0.3.3] - 2026-10-08
 
 ### 修复

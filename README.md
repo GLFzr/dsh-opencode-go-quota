@@ -47,11 +47,37 @@ OpenCode Go 额度圆环 —— DSH 的持久化插件，**Web 与桌面端（DS
 
 数据不可用（无 key / 接口失败）时注入为空，不产生 prompt 噪声；圆环显示灰色 `!`，悬停可见错误原因，宿主进程与浏览器控制台均有调试日志。
 
-## 数据来源
+## 数据来源与 key 解析（零配置）
 
-- Host 端通过 `node -`（stdin 脚本）读取 `~/.local/share/opencode/auth.json` 的 `opencode-go.key`（环境变量 `OPENCODE_GO_API_KEY` 优先；auth.json 容忍 UTF-8 BOM，文件缺失 / 解析失败 / 无 key 分别报错）
-- 调用官方接口 `GET https://opencode.ai/zen/go/v1/usage`（Bearer 鉴权）
-- 结果经 `/ocg-quota/usage` 路由（`cacheTtl` 秒节流缓存，失败结果按 `errorCacheTtl` 秒短缓存，默认 5；响应含 `thresholds`）提供给浏览器端与 prompt 注入
+插件不要求你另外准备一份 key：它按 **DSH 自己配置模型的方式**去解析 OpenCode 的 key，命中即用，全部失败才报错：
+
+| 顺序 | 来源 | 说明 |
+|---|---|---|
+| 1 | 环境变量 `OPENCODE_GO_API_KEY` | 显式覆盖，优先级最高 |
+| 2 | **DSH 的 provider 绑定** | 从 `$DSH_HOME/cordis.patch.yml` 与 `$DSH_HOME/profiles/*/cordis.patch.yml` 找 `opencode*` provider 的 `apiKeyEnv`（如 `apiKeyEnv: OPENCODE_GO_API_KEY`），再到 `$DSH_HOME/.credentials.yaml` 的 `refs:` 取同名密钥 —— **就是 DSH 调模型用的那把 key** |
+| 3 | `$DSH_HOME/.env` | DSH 的只读凭据兜底层 |
+| 4 | provider 块内联的 `apiKey:` | 少数手工配置会直接写值 |
+| 5 | `~/.local/share/opencode/auth.json` 的 `opencode-go.key` | 兼容只装了 opencode CLI 的机器（容忍 UTF-8 BOM） |
+
+也就是说：只要你的 DSH 已经把 OpenCode 配成模型提供商（**设置 → 模型** → 第三方提供商 / 自定义模型 API），圆环开箱即用，不用手工同步 key。解析结果缓存 30 秒，收到 401 会立刻失效重读——**在 DSH 里换了 key，下一次轮询即生效，无需重启**。key 通过子进程环境变量（`OCG_QUOTA_KEY`）传递，不写进脚本文本、不落临时文件。
+
+自定义 harness home（多 profile / 便携安装 / 测试）时，可在配置里指定：
+
+```yaml
+- id: dsh-opencode-go-quota
+  config:
+    dshHome: 'D:/somewhere/.dsh'
+```
+
+### 接口与缓存
+
+- 调用官方接口 `GET https://opencode.ai/zen/go/v1/usage`（Bearer 鉴权），宿主侧通过 `node -`（stdin 脚本）执行，不涉及 shell 引号
+- 结果经 `/ocg-quota/usage` 路由提供给浏览器端与 prompt 注入（`cacheTtl` 秒节流缓存，默认 60；失败结果按 `errorCacheTtl` 秒短缓存，默认 5；响应含 `thresholds`）
+
+### 只显示 Go 计划额度，不显示 Console 余额
+
+圆环读的是 **Go 计划**的 5 小时 / 周 / 月窗口。Console 的按量余额目前**没有可用的只读接口**：`/inference/v1/usage` 返回 404；`/console/api/v1/budgets/*` 只接受 service-account key（All 权限，推理 key 会 403），而且返回的是成员月度预算而非余额。所以插件不显示余额，余额请看 <https://opencode.ai/console>。
+
 
 ## 安装
 
@@ -107,9 +133,12 @@ dsh plugin --profile <web|desktop> remove dsh-opencode-go-quota
 
 ### 一直提示 "opencode-go key not found"
 
-- 检查 `~/.local/share/opencode/auth.json` 是否存在且含 `opencode-go.key`（已登录 OpenCode Go 即自动生成）；
-- 或设置环境变量 `OPENCODE_GO_API_KEY`（优先于 auth.json）后重启 DSH；
-- auth.json 带 UTF-8 BOM 或损坏也会导致取 key 失败（0.3.2 起已容忍 BOM 并区分错误）。
+按上面的解析顺序排查：
+
+- 你的 DSH 里有没有把 OpenCode 配成模型提供商？配了的话，`$DSH_HOME/profiles/<profile>/cordis.patch.yml` 里应有 `opencode*: { apiKeyEnv: ... }`，且 `$DSH_HOME/.credentials.yaml` 的 `refs:` 里有同名密钥；
+- 或设置环境变量 `OPENCODE_GO_API_KEY`（优先级最高）后重启 DSH；
+- 或跑过 `opencode auth login`，让 `~/.local/share/opencode/auth.json` 里有 `opencode-go.key`（容忍 UTF-8 BOM）；
+- 若 key 存在但上游拒绝，圆环悬停会显示具体原因：`api_key_expired` 表示密钥过期——去 <https://opencode.ai/console> 重新生成，替换后无需重启。
 
 ### 本地 `link:` 安装时如何改代码即生效
 
@@ -136,6 +165,9 @@ profile 的**配置**变更（`package.json` / `cordis.patch.yml`）本来就会
 宿主 shell 执行器在 DSH 0.2 由 `ShellExecutor.run(spec)` 改为 `execute(spec)`
 （返回句柄，`handle.result()` 才携带退出码与输出）。插件同时支持两代 API，
 0.1.x 与 0.2+（含桌面端）均可运行。
+
+解析出的 key 通过 shell spec 的 `env` 字段交给子进程；若某个宿主不接受 `env`，
+插件会自动退回不带 `env` 的 spec，由子进程按「环境变量 → auth.json」自行解析，不会因此失败。
 
 ## 许可
 
