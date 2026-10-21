@@ -54,7 +54,7 @@ OpenCode Go 额度圆环 —— DSH 的持久化插件，**Web 与桌面端（DS
 | 顺序 | 来源 | 说明 |
 |---|---|---|
 | 1 | 环境变量 `OPENCODE_GO_API_KEY` | 显式覆盖，优先级最高 |
-| 2 | **DSH 的 provider 绑定** | 从 `$DSH_HOME/cordis.patch.yml` 与 `$DSH_HOME/profiles/*/cordis.patch.yml` 找 `opencode*` provider 的 `apiKeyEnv`（如 `apiKeyEnv: OPENCODE_GO_API_KEY`），再到 `$DSH_HOME/.credentials.yaml` 的 `refs:` 取同名密钥 —— **就是 DSH 调模型用的那把 key** |
+| 2 | **DSH 的 provider 绑定** | 从 `$DSH_HOME/cordis.patch.yml` 与 `$DSH_HOME/profiles/*/cordis.patch.yml` 找 OpenCode 的 provider（id 含 `opencode`，或 `baseURL` 指向 `opencode.ai`；默认模型所用的那个优先），取它的 `apiKeyEnv`（如 `apiKeyEnv: OPENCODE_GO_API_KEY`），再到 `$DSH_HOME/.credentials.yaml` 的 `refs:` 取同名密钥 —— **就是 DSH 调模型用的那把 key** |
 | 3 | `$DSH_HOME/.env` | DSH 的只读凭据兜底层 |
 | 4 | provider 块内联的 `apiKey:` | 少数手工配置会直接写值 |
 | 5 | `~/.local/share/opencode/auth.json` 的 `opencode-go.key` | 兼容只装了 opencode CLI 的机器（容忍 UTF-8 BOM） |

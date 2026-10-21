@@ -1,6 +1,6 @@
 {
   "name": "dsh-opencode-go-quota",
-  "version": "0.3.4",
+  "version": "0.3.5",
   "description": "OpenCode Go quota ring for DSH (Web and Desktop): shows 5-hour / weekly / monthly usage as a click-to-cycle progress ring left of the model selector, with tiered in-prompt quota warnings (Codex-CLI style). Zero-config: it resolves the same OpenCode key DSH already uses (provider apiKeyEnv -> $DSH_HOME/.credentials.yaml), so there is no separate key to copy.",
   "type": "module",
   "main": "lib/index.js",

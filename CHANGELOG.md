@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.3.5] - 2026-10-20
+
+### 改进
+
+- **OpenCode provider 的识别不再依赖 id 命名**：除 id 含 `opencode` 外，`baseURL` 指向 `opencode.ai`（含子域）的自定义 provider 同样算数；多个候选时优先采用「默认模型所用的那个」provider 的 `apiKeyEnv`，也就是 DSH 当前真正在花钱的那把 key。
+- 抽出并导出 `parseProviders` / `parseDefaultProvider`，`parseOpenCodeProviders` 改为在其上过滤，便于复用与测试。
+
+### 测试
+
+- 新增 2 例：自定义 id + `opencode.ai` baseURL 的识别、默认模型 provider 的绑定优先级。全量 **34/34 通过**。
+
 ## [0.3.4] - 2026-10-20
 
 ### 新增

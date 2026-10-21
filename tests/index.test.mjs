@@ -12,7 +12,9 @@ import {
   apply,
   parseOpenCodeGoAuth,
   parseCredentialRefs,
+  parseProviders,
   parseOpenCodeProviders,
+  parseDefaultProvider,
   parseDotEnv,
   resolveOpenCodeKey,
   CHILD_KEY_ENV,
@@ -378,7 +380,52 @@ test('parseOpenCodeProviders: binds apiKeyEnv per provider, ignores other provid
     '  config:',
     '    provider: opencode-go',
   ].join('\n')
-  assert.deepEqual(parseOpenCodeProviders(patch), [{ name: 'opencode-go', apiKeyEnv: 'MY_OC_KEY', apiKey: '' }])
+  assert.deepEqual(parseOpenCodeProviders(patch), [{ name: 'opencode-go', apiKeyEnv: 'MY_OC_KEY', apiKey: '', baseURL: '' }])
+})
+
+test('parseOpenCodeProviders: a custom provider id still matches when its baseURL is opencode.ai', () => {
+  const patch = [
+    'providers:',
+    '  my-gateway:',
+    '    apiKeyEnv: GATEWAY_KEY',
+    '    baseURL: https://opencode.ai/inference/v1',
+    '    api: openai-completions',
+    '  elsewhere:',
+    '    apiKeyEnv: OTHER_KEY',
+    '    baseURL: https://example.com/v1',
+  ].join('\n')
+  assert.deepEqual(parseOpenCodeProviders(patch), [
+    { name: 'my-gateway', apiKeyEnv: 'GATEWAY_KEY', apiKey: '', baseURL: 'https://opencode.ai/inference/v1' },
+  ])
+  assert.equal(parseDefaultProvider(patch), '')
+  assert.equal(parseProviders(patch).length, 2)
+})
+
+test('resolveOpenCodeKey: the default model provider wins among bindings', () => {
+  const home = path.join(os.tmpdir(), 'ocg-pref-home')
+  const dshHome = path.join(home, '.dsh')
+  const patchFile = path.join(dshHome, 'profiles', 'desktop', 'cordis.patch.yml')
+  const files = new Map([
+    [path.join(dshHome, '.credentials.yaml'), 'refs:\n  OC_A: oc_sk_a\n  OC_B: oc_sk_b\n'],
+    [patchFile, [
+      'providers:',
+      '  opencode-a:',
+      '    apiKeyEnv: OC_A',
+      '  opencode-b:',
+      '    apiKeyEnv: OC_B',
+      '- id: agent-default-model',
+      '  config:',
+      '    provider: opencode-b',
+      '    model: deepseek-v4.1-flash',
+    ].join('\n')],
+  ])
+  const readFile = (f) => {
+    if (!files.has(f)) throw new Error('ENOENT ' + f)
+    return files.get(f)
+  }
+  const got = resolveOpenCodeKey({ dshHome, home, readFile, listProfiles: () => ['desktop'], env: {} })
+  assert.equal(got.key, 'oc_sk_b')
+  assert.equal(parseDefaultProvider(files.get(patchFile)), 'opencode-b')
 })
 
 test('parseDotEnv: export prefix, quotes, trailing comments', () => {
